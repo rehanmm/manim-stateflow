@@ -13,9 +13,15 @@ import numpy as np
 
 from ._compat import Mobject
 from .core import NodeLike, ensure_node
-from .render import bind_runtime
+from ._graph import bind_runtime
 from .runtime import DRuntime, require_runtime
 from .templates import capture_args_kwargs, resolve_args_kwargs
+
+
+def _center_of_mobject_or_point(value) -> np.ndarray:
+    if isinstance(value, Mobject):
+        return np.array(value.get_center(), dtype=float)
+    return np.array(value, dtype=float)
 
 
 class _DEffectBase:
@@ -103,7 +109,7 @@ def _call_mobject_method(target: Mobject, method_name: str, args: list, kwargs: 
     if point_like and method_name == "move_to" and args:
         getattr(target, method_name)(*args, **kwargs)
         target._dreactive_point_like_effect_target = True
-        target.points = np.array([args[0]], dtype=float)
+        target.points = np.array([_center_of_mobject_or_point(args[0])], dtype=float)
         return
     if point_like and method_name == "next_to" and args:
         getattr(target, method_name)(*args, **kwargs)
@@ -114,7 +120,7 @@ def _call_mobject_method(target: Mobject, method_name: str, args: list, kwargs: 
         if norm > 0:
             direction = direction / norm
         buff = kwargs.get("buff", args[2] if len(args) > 2 else 0.25)
-        target.points = np.array([anchor.get_center() + direction * buff], dtype=float)
+        target.points = np.array([_center_of_mobject_or_point(anchor) + direction * buff], dtype=float)
         return
     getattr(target, method_name)(*args, **kwargs)
 

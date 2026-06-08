@@ -234,25 +234,22 @@ class DNode(DBase):
         self._invalidate_dependents()
         self._notify_render_dependents()
 
-    def get(self) -> Any:
+    def _recompute(self) -> Any:
         versions = tuple(dep.version for dep in self.deps)
         if self._dirty or versions != self._cached_versions:
             self._cached_value = _snapshot_value(self.fn(*[dep.get() for dep in self.deps]))
             self._cached_versions = versions
             self._dirty = False
         return self._cached_value
+
+    def get(self) -> Any:
+        return self._recompute()
 
     def _peek(self) -> Any:
-        versions = tuple(dep.version for dep in self.deps)
-        if self._dirty or versions != self._cached_versions:
-            self._cached_value = _snapshot_value(self.fn(*[dep.get() for dep in self.deps]))
-            self._cached_versions = versions
-            self._dirty = False
-        return self._cached_value
+        return self._recompute()
 
     def _recompute_if_needed(self) -> None:
-        if self._dirty or tuple(dep.version for dep in self.deps) != self._cached_versions:
-            self.get()
+        self._recompute()
 
     def dispose(self) -> None:
         runtime = self.runtime

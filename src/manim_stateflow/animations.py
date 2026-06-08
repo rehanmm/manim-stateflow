@@ -14,6 +14,7 @@ import numpy as np
 
 from ._colors import make_hex_color_resolver
 from ._compat import Animation, AnimationGroup, Mobject, Succession, Transform
+from ._mobject_state import replace_mobject_state
 from ._values import is_numeric_scalar as _is_numeric_scalar
 from ._values import values_equal as _values_equal
 
@@ -94,6 +95,52 @@ def _make_animation_resolver(start: Any, target: Any) -> Callable[[float], Any]:
     )
 
 
+def _deferred_animation_resolver(start: Any, target: Any) -> Callable[[float], Any]:
+    try:
+        return _make_animation_resolver(start, target)
+    except TypeError as error:
+        return lambda _alpha, error=error: (_ for _ in ()).throw(error)
+
+
+def _state_runtime(state: Any):
+    return next((value.runtime for value in state.values() if value.runtime is not None), None)
+
+
+def _state_start_values(state: Any, targets: dict[str, Any]) -> dict[str, Any]:
+    return {key: state.value(key).get() for key in targets}
+
+
+def _state_resolvers(start_values: dict[str, Any], targets: dict[str, Any]) -> dict[str, Callable[[float], Any]]:
+    return {
+        key: _deferred_animation_resolver(start_values[key], target)
+        for key, target in targets.items()
+    }
+
+
+def _set_state_many(state: Any, updates: dict[str, Any], runtime=None) -> None:
+    if runtime is None:
+        state.set(**updates)
+    else:
+        with runtime.batch():
+            state.set(**updates)
+
+
+def _set_state_fast_many(state: Any, updates: dict[str, Any], runtime=None) -> None:
+    if runtime is None:
+        state._set_fast_many(updates)
+    else:
+        with runtime.batch():
+            state._set_fast_many(updates)
+
+
+def _finish_super(finish) -> None:
+    if finish is not None:
+        try:
+            finish()
+        except TypeError:
+            pass
+
+
 class _AnimationProbe(Mobject):
     pass
 
@@ -116,26 +163,6 @@ class _RateFuncOverrideMixin:
         super().__setattr__(name, value)
 
 
-def _replace_animation_target_state(mob: Mobject, source: Mobject) -> None:
-    preserved = {
-        key: value
-        for key, value in vars(mob).items()
-        if key in {"_dreactive_renderer", "updaters"} or key.startswith("_dreactive_effect_")
-    }
-    try:
-        mob.become(source)
-        mob.__dict__.update(
-            {
-                key: value
-                for key, value in vars(source).items()
-                if key not in {"points", "submobjects", "updaters"}
-            }
-        )
-    except NotImplementedError:
-        mob.__dict__.update(vars(source))
-    mob.__dict__.update(preserved)
-
-
 class DValueAnimation(_RateFuncOverrideMixin, Animation):
     def __init__(self, value: Any, target: Any, rate_func: Optional[Callable[[float], float]] = None, **kwargs) -> None:
         self._init_rate_func_tracking()
@@ -152,10 +179,7 @@ class DValueAnimation(_RateFuncOverrideMixin, Animation):
 
     def begin(self):
         self.start_value = self.value.get()
-        try:
-            self._resolver = _make_animation_resolver(self.start_value, self.target)
-        except TypeError as error:
-            self._resolver = lambda _alpha, error=error: (_ for _ in ()).throw(error)
+        self._resolver = _deferred_animation_resolver(self.start_value, self.target)
         self._last_alpha = None
         return None
 
@@ -178,12 +202,7 @@ class DValueAnimation(_RateFuncOverrideMixin, Animation):
 
     def finish(self):
         self.interpolate_mobject(1.0)
-        finish = getattr(super(), "finish", None)
-        if finish is not None:
-            try:
-                return finish()
-            except TypeError:
-                return None
+        _finish_super(getattr(super(), "finish", None))
         return None
 
 
@@ -200,14 +219,9 @@ class DStateAnimation(_RateFuncOverrideMixin, Animation):
         self._start_rate_func_tracking()
 
     def begin(self):
-        self.start_values = {key: self.state.value(key).get() for key in self.targets}
-        self._resolvers = {}
-        for key, target in self.targets.items():
-            try:
-                self._resolvers[key] = _make_animation_resolver(self.start_values[key], target)
-            except TypeError as error:
-                self._resolvers[key] = lambda _alpha, error=error: (_ for _ in ()).throw(error)
-        self._runtime = next((value.runtime for value in self.state.values() if value.runtime is not None), None)
+        self.start_values = _state_start_values(self.state, self.targets)
+        self._resolvers = _state_resolvers(self.start_values, self.targets)
+        self._runtime = _state_runtime(self.state)
         self._last_alpha = None
         return None
 
@@ -221,20 +235,11 @@ class DStateAnimation(_RateFuncOverrideMixin, Animation):
             key: resolver(_alpha_for_target(self.targets[key], raw_alpha, eased_alpha, ease_jump=self._has_rate_func_override))
             for key, resolver in self._resolvers.items()
         }
-        if self._runtime is None:
-            self.state._set_fast_many(updates)
-        else:
-            with self._runtime.batch():
-                self.state._set_fast_many(updates)
+        _set_state_fast_many(self.state, updates, self._runtime)
 
     def finish(self):
         self.interpolate_mobject(1.0)
-        finish = getattr(super(), "finish", None)
-        if finish is not None:
-            try:
-                return finish()
-            except TypeError:
-                return None
+        _finish_super(getattr(super(), "finish", None))
         return None
 
 
@@ -270,20 +275,17 @@ class _DStateAnimateProxy:
     def _transform_using_single(self, *, targets, transition=Transform, **updates: Any):
         target_map = self._expanded_target_transition_map(targets, transition, updates)
         start_copies = [(mob, mob.copy(), target_transition) for mob, target_transition in target_map.items()]
-        runtime = next((value.runtime for value in self.state.values() if value.runtime is not None), None)
+        runtime = _state_runtime(self.state)
         final_updates = dict(updates)
-        if runtime is None:
-            self.state.set(**final_updates)
-        else:
-            with runtime.batch():
-                self.state.set(**final_updates)
+        _set_state_many(self.state, final_updates, runtime)
+        if runtime is not None:
             runtime.flush()
 
         animations = []
         final_states = []
         for mob, start_copy, target_transition in start_copies:
             end_copy = mob.copy()
-            _replace_animation_target_state(mob, start_copy)
+            replace_mobject_state(mob, start_copy)
             animation = target_transition(mob, end_copy)
             if hasattr(animation, "replace_mobject_with_target_in_scene"):
                 animation.replace_mobject_with_target_in_scene = False
@@ -292,28 +294,22 @@ class _DStateAnimateProxy:
         return _DStateTransformAnimation(animations, final_states)
 
     def _transform_using_jump_sequence(self, *, targets, transition=Transform, **updates: Any):
-        runtime = next((value.runtime for value in self.state.values() if value.runtime is not None), None)
+        runtime = _state_runtime(self.state)
         target_map = self._expanded_target_transition_map(targets, transition, updates)
         original_state = {key: self.state.value(key).get() for key in updates}
         original_mobs = {mob: mob.copy() for mob in target_map}
         stage_updates_list = self._jump_stage_updates(original_state, updates)
+        if not stage_updates_list:
+            return _DStateTransformAnimation.for_jump_updates(self.state, {}, runtime=runtime)
 
         stage_snapshots = []
         for stage_updates in stage_updates_list:
-            if runtime is None:
-                self.state.set(**stage_updates)
-            else:
-                with runtime.batch():
-                    self.state.set(**stage_updates)
+            _set_state_many(self.state, stage_updates, runtime)
             stage_snapshots.append({mob: mob.copy() for mob in target_map})
 
-        if runtime is None:
-            self.state.set(**original_state)
-        else:
-            with runtime.batch():
-                self.state.set(**original_state)
+        _set_state_many(self.state, original_state, runtime)
         for mob, snapshot in original_mobs.items():
-            _replace_animation_target_state(mob, snapshot)
+            replace_mobject_state(mob, snapshot)
 
         segments = []
         for stage_snapshots_for_targets in stage_snapshots:
@@ -449,13 +445,8 @@ class _DStateTransformAnimation(_RateFuncOverrideMixin, AnimationGroup):
 
     def begin(self):
         if self._state is not None:
-            self._start_values = {key: self._state.value(key).get() for key in self._updates}
-            self._resolvers = {}
-            for key, target in self._updates.items():
-                try:
-                    self._resolvers[key] = _make_animation_resolver(self._start_values[key], target)
-                except TypeError as error:
-                    self._resolvers[key] = lambda _alpha, error=error: (_ for _ in ()).throw(error)
+            self._start_values = _state_start_values(self._state, self._updates)
+            self._resolvers = _state_resolvers(self._start_values, self._updates)
             self._last_alpha = None
             return None
         begin = getattr(super(), "begin", None)
@@ -474,11 +465,7 @@ class _DStateTransformAnimation(_RateFuncOverrideMixin, AnimationGroup):
                 key: resolver(_alpha_for_target(self._updates[key], raw_alpha, eased_alpha, ease_jump=self._has_rate_func_override))
                 for key, resolver in self._resolvers.items()
             }
-            if self._runtime is None:
-                self._state._set_fast_many(resolved)
-            else:
-                with self._runtime.batch():
-                    self._state._set_fast_many(resolved)
+            _set_state_fast_many(self._state, resolved, self._runtime)
             return None
         interpolate = getattr(super(), "interpolate_mobject", None)
         if interpolate is not None and self.animations:
@@ -497,14 +484,9 @@ class _DStateTransformAnimation(_RateFuncOverrideMixin, AnimationGroup):
         if self._state is not None:
             self.interpolate_mobject(1.0)
             return None
-        finish = getattr(super(), "finish", None)
-        if finish is not None:
-            try:
-                finish()
-            except TypeError:
-                pass
+        _finish_super(getattr(super(), "finish", None))
         for mob, final_state in self._final_states:
-            _replace_animation_target_state(mob, final_state)
+            replace_mobject_state(mob, final_state)
 
 
 class _DStateJumpTransformSequence(Succession):
@@ -516,14 +498,5 @@ class _DStateJumpTransformSequence(Succession):
         super().__init__(*animations)
 
     def finish(self):
-        finish = getattr(super(), "finish", None)
-        if finish is not None:
-            try:
-                finish()
-            except TypeError:
-                pass
-        if self._runtime is None:
-            self._state.set(**self._final_updates)
-        else:
-            with self._runtime.batch():
-                self._state.set(**self._final_updates)
+        _finish_super(getattr(super(), "finish", None))
+        _set_state_many(self._state, self._final_updates, self._runtime)

@@ -10,7 +10,9 @@ from typing import Any, Callable, Dict, Optional, Sequence, Union
 import weakref
 
 from ._compat import Mobject, VGroup
-from .core import DBase, NodeLike, ensure_node
+from ._graph import bind_runtime
+from ._mobject_state import replace_mobject_state
+from .core import NodeLike, ensure_node
 from .runtime import DRuntime, require_runtime
 from .templates import capture_args_kwargs, resolve_args_kwargs
 
@@ -27,44 +29,6 @@ def register_mutator(manim_class: type, mutator: Mutator) -> None:
 
 def _is_mobject_sequence(obj: Any) -> bool:
     return isinstance(obj, (list, tuple)) and all(isinstance(item, Mobject) for item in obj)
-
-
-def replace_mobject_state(mob: Mobject, new_mob: Mobject) -> None:
-    """Replace a mobject with freshly built state while preserving reactive owners."""
-
-    preserved = {
-        key: value
-        for key, value in vars(mob).items()
-        if key in {"_dreactive_renderer", "updaters"} or key.startswith("_dreactive_effect_")
-    }
-    try:
-        mob.become(new_mob)
-        mob.__dict__.update(
-            {
-                key: value
-                for key, value in vars(new_mob).items()
-                if key not in {"points", "submobjects", "updaters"}
-            }
-        )
-    except NotImplementedError:
-        mob.__dict__.update(vars(new_mob))
-    mob.__dict__.update(preserved)
-
-
-def bind_runtime(runtime: DRuntime, *nodes: DBase) -> None:
-    seen: set[int] = set()
-
-    def walk(node: DBase):
-        if id(node) in seen:
-            return
-        seen.add(id(node))
-        if hasattr(node, "bind_runtime"):
-            node.bind_runtime(runtime)
-        for dep in getattr(node, "deps", ()):
-            walk(dep)
-
-    for node in nodes:
-        walk(node)
 
 
 class DRender:
