@@ -1,6 +1,6 @@
 [project]
 name = "manim-stateflow"
-version = "0.1.0"
+version = "0.1.0a1"
 description = "State-driven animation helpers for Manim scenes"
 readme = "README.md"
 requires-python = ">=3.10"

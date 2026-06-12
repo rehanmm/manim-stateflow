@@ -11,7 +11,7 @@ def repo_root() -> Path:
 
 
 def test_package_exports_version():
-    assert manim_stateflow.__version__ == "0.1.0"
+    assert manim_stateflow.__version__ == "0.1.0a1"
 
 
 def test_package_includes_type_marker():

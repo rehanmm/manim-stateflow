@@ -2,7 +2,7 @@
 
 All notable changes to Manim Stateflow will be documented here.
 
-## 0.1.0 - Early Alpha
+## 0.1.0a1 - Early Alpha
 
 This is the first community-feedback release.
 

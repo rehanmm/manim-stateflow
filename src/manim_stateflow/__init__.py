@@ -13,7 +13,7 @@ from .inspect import runtime_snapshot
 from . import d
 from .adapter import ReactiveMobjectAdapter, install_mobject_adapter
 
-__version__ = "0.1.0"
+__version__ = "0.1.0a1"
 
 install_mobject_adapter()
 
