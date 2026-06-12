@@ -1,0 +1,16 @@
+include CHANGELOG.md
+include CONTRIBUTING.md
+include LICENSE
+include README.md
+include pyproject.toml
+recursive-include docs *.md
+recursive-include docs/assets/gifs *.gif
+recursive-include docs/assets/gif_sources *.py
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include src/manim_stateflow *.pyi py.typed
+prune media
+prune build
+prune dist
+global-exclude __pycache__/*
+global-exclude *.py[cod]
