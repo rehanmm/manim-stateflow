@@ -243,37 +243,29 @@ class DStateAnimation(_RateFuncOverrideMixin, Animation):
         return None
 
 
-class _DValueAnimateProxy:
-    def __init__(self, value: Any) -> None:
-        self.value = value
-
-    def to(self, target: Any) -> DValueAnimation:
-        return self.value.animate_to(target)
-
-
 class _DStateAnimateProxy:
     def __init__(self, state: Any) -> None:
         self.state = state
 
-    def to(self, **targets: Any) -> DStateAnimation:
-        return DStateAnimation(self.state, targets)
-
     def transform(self, **updates: Any):
-        targets = updates.pop("targets", None)
-        transition = updates.pop("transition", Transform)
+        legacy_keys = {"targets", "transition"} & set(updates) - set(self.state.keys())
+        if legacy_keys:
+            raise TypeError(
+                "state.animate.transform(...).using(...) is dictionary-only. "
+                "Use state.animate.transform(x=...).using({mob: Transform}) or "
+                "state.animate.transform(x=...).using({(mob_a, mob_b): Transform})."
+            )
         plan = _DStateTransformPlan(self, updates)
-        if targets is not None:
-            return plan.using(targets=targets, transition=transition)
         return plan
 
-    def _transform_using(self, *, targets, transition=Transform, **updates: Any):
+    def _transform_using(self, *, target_transitions: dict[Any, Any], **updates: Any):
         if any(isinstance(target, Jump) for target in updates.values()):
-            return self._transform_using_jump_sequence(targets=targets, transition=transition, **updates)
+            return self._transform_using_jump_sequence(target_transitions=target_transitions, **updates)
         normalized_updates = {key: _resolve_final_animation_value(target) for key, target in updates.items()}
-        return self._transform_using_single(targets=targets, transition=transition, **normalized_updates)
+        return self._transform_using_single(target_transitions=target_transitions, **normalized_updates)
 
-    def _transform_using_single(self, *, targets, transition=Transform, **updates: Any):
-        target_map = self._expanded_target_transition_map(targets, transition, updates)
+    def _transform_using_single(self, *, target_transitions: dict[Any, Any], **updates: Any):
+        target_map = self._expanded_target_transition_map(target_transitions, updates)
         start_copies = [(mob, mob.copy(), target_transition) for mob, target_transition in target_map.items()]
         runtime = _state_runtime(self.state)
         final_updates = dict(updates)
@@ -293,9 +285,9 @@ class _DStateAnimateProxy:
             final_states.append((mob, end_copy))
         return _DStateTransformAnimation(animations, final_states)
 
-    def _transform_using_jump_sequence(self, *, targets, transition=Transform, **updates: Any):
+    def _transform_using_jump_sequence(self, *, target_transitions: dict[Any, Any], **updates: Any):
         runtime = _state_runtime(self.state)
-        target_map = self._expanded_target_transition_map(targets, transition, updates)
+        target_map = self._expanded_target_transition_map(target_transitions, updates)
         original_state = {key: self.state.value(key).get() for key in updates}
         original_mobs = {mob: mob.copy() for mob in target_map}
         stage_updates_list = self._jump_stage_updates(original_state, updates)
@@ -327,25 +319,27 @@ class _DStateAnimateProxy:
             runtime=runtime,
         )
 
-    def _target_transition_pairs(self, targets, transition):
-        if isinstance(targets, dict):
-            pairs = []
-            for target_or_group, target_transition in targets.items():
-                resolved_transition = target_transition if target_transition is not None else transition
-                if isinstance(target_or_group, tuple):
-                    pairs.extend((mob, resolved_transition) for mob in target_or_group)
-                else:
-                    pairs.append((target_or_group, resolved_transition))
-            return pairs
-        return [(mob, transition) for mob in targets]
+    def _target_transition_pairs(self, target_transitions: dict[Any, Any]):
+        if not isinstance(target_transitions, dict):
+            raise TypeError(
+                ".using(...) expects a dictionary like {mob: Transform} or "
+                "{(mob_a, mob_b): ReplacementTransform}."
+            )
+        pairs = []
+        for target_or_group, target_transition in target_transitions.items():
+            if isinstance(target_or_group, tuple):
+                pairs.extend((mob, target_transition) for mob in target_or_group)
+            else:
+                pairs.append((target_or_group, target_transition))
+        return pairs
 
-    def _expanded_target_transition_map(self, targets, transition, updates: dict[str, Any]) -> dict[Mobject, Any]:
+    def _expanded_target_transition_map(self, target_transitions: dict[Any, Any], updates: dict[str, Any]) -> dict[Mobject, Any]:
         mapping = {
             mob: target_transition
-            for mob, target_transition in self._target_transition_pairs(targets, transition)
+            for mob, target_transition in self._target_transition_pairs(target_transitions)
         }
         for mob in self._auto_target_mobjects(updates):
-            mapping.setdefault(mob, transition)
+            mapping.setdefault(mob, Transform)
         return mapping
 
     def _auto_target_mobjects(self, updates: dict[str, Any]) -> list[Mobject]:
@@ -407,8 +401,16 @@ class _DStateTransformPlan:
         self._proxy = proxy
         self._updates = dict(updates)
 
-    def using(self, targets, transition=Transform):
-        return self._proxy._transform_using(targets=targets, transition=transition, **self._updates)
+    def using(self, target_transitions=None, **kwargs):
+        if kwargs:
+            raise TypeError(
+                ".using(...) is dictionary-only. Pass {mob: Transform} or "
+                "{(mob_a, mob_b): ReplacementTransform}; old targets=/transition= "
+                "arguments are not supported."
+            )
+        if target_transitions is None:
+            raise TypeError(".using(...) requires a dictionary, for example .using({mob: Transform}).")
+        return self._proxy._transform_using(target_transitions=target_transitions, **self._updates)
 
 
 class _DStateTransformAnimation(_RateFuncOverrideMixin, AnimationGroup):

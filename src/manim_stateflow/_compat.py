@@ -8,6 +8,7 @@ without the full Manim dependency stack.
 from __future__ import annotations
 
 import math
+import copy
 from typing import Callable, Iterable
 
 import numpy as np
@@ -67,6 +68,10 @@ except ModuleNotFoundError:  # lightweight test doubles
 
         def add(self, *mobjects):
             self.submobjects.extend(mobjects)
+            return self
+
+        def add_to_back(self, *mobjects):
+            self.submobjects = list(mobjects) + self.submobjects
             return self
 
         def remove(self, *mobjects):
@@ -129,6 +134,29 @@ except ModuleNotFoundError:  # lightweight test doubles
 
         def set_opacity(self, opacity):
             self.opacity = opacity
+            self.fill_opacity = opacity
+            return self
+
+        def get_fill_opacity(self):
+            return getattr(self, "fill_opacity", self.opacity)
+
+        def set_z_index(self, z_index, **__):
+            self.z_index = z_index
+            return self
+
+        def set_width(self, width, **__):
+            self.width = float(width)
+            return self
+
+        def set_height(self, height, **__):
+            self.height = float(height)
+            return self
+
+        def scale(self, factor, **__):
+            self.width *= float(factor)
+            self.height *= float(factor)
+            if hasattr(self, "radius"):
+                self.radius *= float(factor)
             return self
 
         def set_fill(self, color=None, opacity=None, **__):
@@ -136,6 +164,7 @@ except ModuleNotFoundError:  # lightweight test doubles
                 self.color = color
             if opacity is not None:
                 self.opacity = opacity
+                self.fill_opacity = opacity
             return self
 
         def set_stroke(self, color=None, width=None, opacity=None, **__):
@@ -146,6 +175,12 @@ except ModuleNotFoundError:  # lightweight test doubles
             if opacity is not None:
                 self.stroke_opacity = opacity
             return self
+
+        def get_stroke_width(self):
+            return getattr(self, "stroke_width", 1)
+
+        def get_color(self):
+            return getattr(self, "stroke_color", self.color)
 
         def put_start_and_end_on(self, start, end):
             self.start = np.array(start, dtype=float)
@@ -177,11 +212,12 @@ except ModuleNotFoundError:  # lightweight test doubles
 
         def copy(self):
             new = self.__class__.__new__(self.__class__)
-            new.__dict__ = dict(self.__dict__)
+            new.__dict__ = {
+                key: _copy_fallback_value(value)
+                for key, value in self.__dict__.items()
+            }
             new.submobjects = list(self.submobjects)
             new.updaters = list(self.updaters)
-            if isinstance(getattr(new, "center", None), np.ndarray):
-                new.center = new.center.copy()
             return new
 
         def get_center(self):
@@ -241,14 +277,202 @@ except ModuleNotFoundError:  # lightweight test doubles
 
     Group = VGroup
 
+    def _copy_fallback_value(value):
+        if isinstance(value, np.ndarray):
+            return value.copy()
+        if isinstance(value, list):
+            return [_copy_fallback_value(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_copy_fallback_value(item) for item in value)
+        if isinstance(value, dict):
+            return {
+                _copy_fallback_value(key): _copy_fallback_value(item)
+                for key, item in value.items()
+            }
+        try:
+            return copy.copy(value)
+        except Exception:
+            return value
+
+    def _interpolate_fallback_value(start, end, alpha):
+        if isinstance(start, np.ndarray) or isinstance(end, np.ndarray):
+            start_arr = np.array(start, dtype=float)
+            end_arr = np.array(end, dtype=float)
+            if start_arr.shape == end_arr.shape:
+                return start_arr + (end_arr - start_arr) * alpha
+            return end_arr.copy()
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+            return start + (end - start) * alpha
+        return end if alpha >= 1 else start
+
+    def _interpolatable_attrs(start, end):
+        attrs = []
+        for name in ("center", "width", "height", "radius", "start", "end", "value", "opacity"):
+            if hasattr(start, name) and hasattr(end, name):
+                attrs.append(name)
+        return attrs
+
+    class Animation:
+        def __init__(self, mobject=None, **kwargs) -> None:
+            self.mobject = mobject
+            self.run_time = kwargs.pop("run_time", 1)
+            self.rate_func = kwargs.pop("rate_func", lambda alpha: alpha)
+
+        def begin(self):
+            return None
+
+        def interpolate_mobject(self, alpha: float):
+            return None
+
+        def interpolate(self, alpha: float):
+            return self.interpolate_mobject(self.rate_func(float(alpha)))
+
+        def finish(self):
+            self.interpolate(1.0)
+            return None
+
+    class Transform(Animation):
+        replace_mobject_with_target_in_scene = False
+
+        def __init__(self, mobject, target_mobject, **kwargs) -> None:
+            super().__init__(mobject, **kwargs)
+            self.target_mobject = target_mobject
+            self.starting_mobject = None
+
+        def begin(self):
+            self.starting_mobject = self.mobject.copy()
+            return None
+
+        def interpolate_mobject(self, alpha: float):
+            if self.starting_mobject is None:
+                self.begin()
+            alpha = float(alpha)
+            if alpha >= 1:
+                self.mobject.become(self.target_mobject)
+                return None
+            for name in _interpolatable_attrs(self.starting_mobject, self.target_mobject):
+                setattr(
+                    self.mobject,
+                    name,
+                    _interpolate_fallback_value(
+                        getattr(self.starting_mobject, name),
+                        getattr(self.target_mobject, name),
+                        alpha,
+                    ),
+                )
+            return None
+
+    class ReplacementTransform(Transform):
+        replace_mobject_with_target_in_scene = True
+
+    class AnimationGroup(Animation):
+        def __init__(self, *animations, lag_ratio=0, **kwargs) -> None:
+            self.animations = list(animations)
+            self.lag_ratio = lag_ratio
+            super().__init__(VGroup(*[animation.mobject for animation in self.animations if hasattr(animation, "mobject")]), **kwargs)
+
+        def begin(self):
+            for animation in self.animations:
+                animation.begin()
+            return None
+
+        def interpolate_mobject(self, alpha: float):
+            for animation in self.animations:
+                animation.interpolate(alpha)
+            return None
+
+        def interpolate(self, alpha: float):
+            return self.interpolate_mobject(float(alpha))
+
+        def finish(self):
+            for animation in self.animations:
+                animation.finish()
+            return None
+
+    class Succession(AnimationGroup):
+        def begin(self):
+            self._started = [False] * len(self.animations)
+            self._finished = [False] * len(self.animations)
+            return None
+
+        def _start_child(self, index: int):
+            if not getattr(self, "_started", []):
+                self.begin()
+            if not self._started[index]:
+                self.animations[index].begin()
+                self._started[index] = True
+
+        def _finish_child(self, index: int):
+            self._start_child(index)
+            if not self._finished[index]:
+                self.animations[index].finish()
+                self._finished[index] = True
+
+        def interpolate_mobject(self, alpha: float):
+            return self.interpolate(alpha)
+
+        def interpolate(self, alpha: float):
+            count = len(self.animations)
+            if count == 0:
+                return None
+            alpha = max(0.0, min(1.0, float(alpha)))
+            scaled = alpha * count
+            active = min(int(scaled), count - 1)
+            local_alpha = 1.0 if alpha >= 1 else scaled - active
+            for index in range(active):
+                self._finish_child(index)
+            self._start_child(active)
+            self.animations[active].interpolate(local_alpha)
+            return None
+
+        def finish(self):
+            for index in range(len(self.animations)):
+                self._finish_child(index)
+            return None
+
+    class FadeIn(Animation):
+        def begin(self):
+            if self.mobject is not None:
+                self.mobject.set_opacity(0)
+            return None
+
+        def interpolate_mobject(self, alpha: float):
+            if self.mobject is not None:
+                self.mobject.set_opacity(alpha)
+            return None
+
+    class FadeOut(Animation):
+        def interpolate_mobject(self, alpha: float):
+            if self.mobject is not None:
+                self.mobject.set_opacity(1 - alpha)
+            return None
+
     class Dot(Mobject):
         def __init__(self, point=ORIGIN, **kwargs) -> None:
             super().__init__(point=point, **kwargs)
+
+    class Point(Mobject):
+        def __init__(self, location=ORIGIN, **kwargs) -> None:
+            super().__init__(point=location, **kwargs)
 
     class Line(Mobject):
         def __init__(self, start=LEFT, end=RIGHT, **kwargs) -> None:
             super().__init__(**kwargs)
             self.put_start_and_end_on(start, end)
+
+        def set_length(self, length, **__):
+            length = float(length)
+            direction = self.end - self.start
+            norm = float(np.linalg.norm(direction))
+            if norm == 0:
+                direction = RIGHT
+                norm = 1.0
+            unit = direction / norm
+            center = self.get_center()
+            self.start = center - unit * length / 2
+            self.end = center + unit * length / 2
+            self.width = length
+            return self
 
     class Rectangle(Mobject):
         def __init__(self, width=2.0, height=1.0, **kwargs) -> None:
@@ -283,6 +507,22 @@ except ModuleNotFoundError:  # lightweight test doubles
         def __init__(self, text="", **kwargs) -> None:
             super().__init__(**kwargs)
             self.text = str(text)
+
+    class TracedPath(VMobject):
+        def __init__(self, traced_point_func: Callable, dissipating_time=None, stroke_width=1, stroke_color=WHITE, **kwargs) -> None:
+            super().__init__(**kwargs)
+            self.traced_point_func = traced_point_func
+            self.dissipating_time = dissipating_time
+            self.stroke_width = stroke_width
+            self.stroke_color = stroke_color
+
+        def update(self, dt: float = 0):
+            point = np.array(self.traced_point_func(), dtype=float)
+            if len(self.points) == 0:
+                self.start_new_path(point)
+            else:
+                self.add_line_to(point)
+            return super().update(dt)
 
     class Scene:
         def __init__(self) -> None:

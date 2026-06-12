@@ -12,7 +12,7 @@ import weakref
 
 import numpy as np
 
-from .animations import DStateAnimation, DValueAnimation, Jump, _DStateAnimateProxy, _DValueAnimateProxy, jump
+from .animations import DStateAnimation, DValueAnimation, Jump, _DStateAnimateProxy, jump
 from ._values import (
     is_numeric_scalar as _is_numeric_scalar,
     shallow_values_equal as _shallow_values_equal,
@@ -192,10 +192,6 @@ class DValue(DBase):
     def animate_to(self, value: Any, **kwargs) -> DValueAnimation:
         return DValueAnimation(self, value, **kwargs)
 
-    @property
-    def animate(self) -> _DValueAnimateProxy:
-        return _DValueAnimateProxy(self)
-
     def dispose(self) -> None:
         runtime = self.runtime
         if runtime is not None:
@@ -303,9 +299,6 @@ class DState:
 
     def animate_to(self, **targets: Any) -> DStateAnimation:
         return DStateAnimation(self, targets)
-
-    def anim(self, **targets: Any):
-        return [self._values[key].animate_to(value) for key, value in targets.items()]
 
     def keys(self):
         return self._values.keys()
